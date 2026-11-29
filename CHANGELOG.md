@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 — 2026-11-29
+
+The package asks for devices-nv ^0.4.1, which holds the interrupt-level read that the package wrote for itself.
+
+### Changed
+
+- `irq_level_of` reads the line with `dev_bus.wiring_irq_level`.  No signature and no answer changed.
+- The package keeps `AxpLink` and its own `reg_read`, `reg_write` and `reg_update`: the link writes a run of bytes from a register with `link_write`, where devices-nv's `RegPort.write_reg` writes one value, so `RegPort` does not apply.  `link_ready` keeps its body because it sets the interrupt pin with a pull-up, which `wiring_i2c_setup` does not.
+- Image size of `examples/power_monitor.nv`, flash total, before and after: 16,292 bytes on nrf52840-dk, 17,352 on nrf54lm20-dk, 18,096 on frdm-mcxn947 and 8,364 on nrf52-qemu, equal in each.
+
 ## 0.1.2 — 2026-11-27
 
 The power-monitor example, in `examples/power_monitor.nv`, calls `pmu.enable_irq` without a binding.  No signature of the package changed.

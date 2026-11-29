@@ -1113,8 +1113,7 @@ pub fn i2c_write<B: I2cBus>(bus: B, w: DeviceWiring, reg: Int, src: DevBytes) ->
 
 // The level of the IRQ pin, 1 or 0, or -1 for a wiring with no interrupt pin.
 pub fn irq_level_of<G: GpioOut>(pins: G, w: DeviceWiring) -> Int [hw]
-    let Some(irq) = w.irq else return -1
-    pins.get(irq)
+    dev_bus.wiring_irq_level(pins, w)
 
 // Makes the bus and the IRQ pin ready: the bus at 400 kHz, the pin an input
 // with a pull-up, since the line is open-drain and active low.
