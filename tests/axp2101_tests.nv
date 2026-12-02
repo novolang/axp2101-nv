@@ -25,7 +25,7 @@
 
 use std.test
 use embedded_hal.{ BoardI2c, BoardGpio, I2cBus, GpioOut }
-use dev_bus.{ DeviceWiring, DevBytes }
+use dev_bus.{ DeviceWiring, DevBytes, RegPort }
 use dev_power.{ MilliVolts, ChargeState, RailState, PowerSource, PowerManager }
 use dev_id.{ Identifiable, DeviceId }
 use axp2101
@@ -189,13 +189,19 @@ struct TestLink
     c: Chip
     w: DeviceWiring
 
-impl AxpLink for TestLink
-    fn link_read(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
+impl RegPort for TestLink
+    fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
         axp2101.i2c_read(FakeI2c { c: self.c }, self.w, reg, n, var dst)
 
-    fn link_write(self, reg: Int, src: DevBytes) -> Bool [hw]
+    fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
+        var b: DevBytes = Vec.new()
+        let _ = b.push((v & 0xFF) as u8)
+        self.write_regs(reg, b)
+
+    fn write_regs(self, reg: Int, src: DevBytes) -> Bool [hw]
         axp2101.i2c_write(FakeI2c { c: self.c }, self.w, reg, src)
 
+impl AxpLink for TestLink
     fn link_irq(self) -> Int [hw]
         axp2101.irq_level_of(FakePins { c: self.c }, self.w)
 
@@ -361,15 +367,25 @@ fn test_every_code_of_every_rail_round_trips() [io]
 fn test_a_register_is_read_written_and_updated() [io]
     let c = chip()
     let l = link(c)
-    test.assert_eq(axp2101.reg_read(l, 0x03) ?? -1, 0x4A)
+    test.assert_eq(l.read_reg(0x03) ?? -1, 0x4A)
+    test.assert(l.write_reg(0x1A, 0x5A))
+    test.assert_eq(reg(c, 0x1A), 0x5A)
+    test.assert(l.update_reg(0x1A, 0x0F, 0x03))
+    test.assert_eq(reg(c, 0x1A), 0x53)
+    test.assert(log_is(c, [1, 0x03, 1, 2, 0x1A, 1, 0x5A, 1, 0x1A, 1, 2, 0x1A, 1, 0x53]))
+    c.deaf.insert(0x1A, 1)
+    test.assert(not l.update_reg(0x1A, 0x0F, 0x03))
+    test.assert(l.read_reg(0x1A) == None)
+
+@test
+fn test_the_deprecated_register_functions_answer_as_the_methods_do() [io]
+    let c = chip()
+    let l = link(c)
+    test.assert_eq(axp2101.reg_read(l, 0x03), l.read_reg(0x03))
     test.assert(axp2101.reg_write(l, 0x1A, 0x5A))
     test.assert_eq(reg(c, 0x1A), 0x5A)
     test.assert(axp2101.reg_update(l, 0x1A, 0x0F, 0x03))
     test.assert_eq(reg(c, 0x1A), 0x53)
-    test.assert(log_is(c, [1, 0x03, 1, 2, 0x1A, 1, 0x5A, 1, 0x1A, 1, 2, 0x1A, 1, 0x53]))
-    c.deaf.insert(0x1A, 1)
-    test.assert(not axp2101.reg_update(l, 0x1A, 0x0F, 0x03))
-    test.assert(axp2101.reg_read(l, 0x1A) == None)
 
 @test
 fn test_the_part_is_identified_by_its_register() [io]
@@ -1193,6 +1209,7 @@ fn test_the_part_on_a_board_answers_as_absent_hardware() [io]
     test.assert(not p.reboot())
     let lk = p.as_link()
     test.assert_eq(lk.w.addr ?? -1, 0x34)
+    test.assert(not lk.write_reg(0x1A, 0x5A))
     let n = Axp2101.attach(BoardI2c { id: 0 }, BoardGpio { id: 0 }, dev_bus.wiring_i2c(0, 0x34))
     test.assert_eq(n.irq_pin(), -1)
 

@@ -25,7 +25,7 @@ cp "$PKG/examples/power_monitor.nv" "$WORK/src/main.nv"
 cat > "$WORK/novo.toml" <<EOF
 [package]
 name    = "axp2101-nv-device"
-version = "0.1.3"
+version = "0.2.0"
 main    = "src/main.nv"
 
 [dependencies]

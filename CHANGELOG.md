@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0 — 2026-12-02
+
+The register reads and writes are devices-nv's `RegPort`, and `AxpLink` is smaller by the two methods that carried them.  The release depends on devices-nv 0.4.1, as 0.1.3 does.
+
+### Breaking
+
+- **`AxpLink` has the supertrait `RegPort` and no longer declares `link_read` and `link_write`.**  A type that implements `AxpLink` for a bus of its own moves them into an `impl RegPort`: `link_read` is `read_regs`, `link_write` is `write_regs`, and `write_reg`, which writes one register, is new.  *Migration:* with `use dev_bus.{ RegPort }`,
+
+  ```novo
+  impl RegPort for MyLink
+      fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
+          ...
+      fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
+          ...
+      fn write_regs(self, reg: Int, src: DevBytes) -> Bool [hw]
+          ...
+
+  impl AxpLink for MyLink
+      ...                      // link_irq and link_setup stay where they are
+  ```
+
+  `write_reg` builds a one-byte `DevBytes` and calls `write_regs`, so a bus that frames both writes the same way keeps one copy of the framing in the image.  The package's own `Axp2101Link` is migrated.  A caller that holds one is unaffected.
+
+### Deprecated
+
+- `reg_read`, `reg_write` and `reg_update` are one-line functions over `RegPort.read_reg`, `RegPort.write_reg` and `RegPort.update_reg`.  Each warns W1001 at a call with the replacement named, and is removed in the next release.  `AxpLink` itself is the driver's trait and stays.
+
+### Changed
+
+- The driver reads, writes and updates registers with `RegPort`'s `read_reg`, `write_reg` and `update_reg`, and the runs of registers with `read_regs` and `write_regs`.  The package keeps `link_ready`, which sets the interrupt pin with a pull-up, which `wiring_i2c_setup` does not.
+- The status word, the 14-bit ADC value and the two 24-bit interrupt masks are read with `bytes.read_u16_le`, `bytes.read_u16_be` and `bytes.read_u24_le` in place of shifts and ors.  No signature and no answer changed.
+- Image size of `examples/power_monitor.nv`, flash total, before and after: 16,012 and 15,964 bytes on nrf52840-dk, 17,000 and 16,960 on nrf54lm20-dk, 17,616 and 17,560 on frdm-mcxn947, and 8,044 on nrf52-qemu before and after.  A first form of `write_reg` that called `i2c_write` itself added 88 bytes on the three boards, since `i2c_write` then had two callers and was no longer taken into the one that remained.
+- The suite gains a test of the three deprecated functions, and the link double implements `RegPort`.
+
 ## 0.1.3 — 2026-11-29
 
 The package asks for devices-nv ^0.4.1, which holds the interrupt-level read that the package wrote for itself.

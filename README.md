@@ -135,7 +135,7 @@ novo pkg add axp2101-nv
 
 | Module | What is in it |
 |---|---|
-| `axp2101` | The voltage tables, the register access over the trait `AxpLink`, the identification and start, the status, the ADC, the rails, the gauge, the charger, the TS pin and the watchdog, the interrupts, the power key and the power-off command, the bus and pin framing, the types `Axp2101` and `Axp2101Link`, and the `PowerManager` and `Identifiable` implementations |
+| `axp2101` | The voltage tables, the trait `AxpLink` over devices-nv's `RegPort`, the identification and start, the status, the ADC, the rails, the gauge, the charger, the TS pin and the watchdog, the interrupts, the power key and the power-off command, the bus and pin framing, the types `Axp2101` and `Axp2101Link`, and the `PowerManager` and `Identifiable` implementations |
 
 ## How to choose an entry point
 
@@ -147,10 +147,13 @@ A program on a board uses `Axp2101`, as the board's device table builds it:
 ```
 
 A program that holds its own bus, or a test with a double of the part,
-implements `AxpLink` over its bus and calls the module's functions, which take
-the link: `axp2101.rail_set_mv(link, rail, mv)`, `axp2101.irq_service(link)`.
-The framing of the bus is `i2c_read`, `i2c_write` and `link_ready`, generic
-over `I2cBus` and `GpioOut`.
+implements devices-nv's `RegPort` (`read_regs`, `write_reg` and `write_regs`)
+and `AxpLink` over its bus and calls the module's functions, which take the
+link: `axp2101.rail_set_mv(link, rail, mv)`, `axp2101.irq_service(link)`.  The
+register reads and read-modify-writes are the methods of `RegPort`,
+`link.read_reg(reg)` and `link.update_reg(reg, mask, bits)`.  The framing of
+the bus is `i2c_read`, `i2c_write` and `link_ready`, generic over `I2cBus` and
+`GpioOut`.
 
 | Method of `Axp2101` | What it does |
 |---|---|
@@ -261,7 +264,7 @@ the layer of the trait packages it depends on.
 - The JEITA temperature profile (registers 0x54 to 0x5D), the TS hysteresis
   settings, the charge safety timers (0x67), the thermal regulation threshold
   (0x65), the input voltage and current limits (0x15, 0x16) and the minimum
-  system voltage (0x14). The registers can be written with `reg_write`.
+  system voltage (0x14). The registers can be written with `RegPort.write_reg`.
   NOT IMPLEMENTED.
 - The fast power-on sequence, the sleep and wake-up control (0x26), the
   power-on sources and power-off sources status (0x20, 0x21), the

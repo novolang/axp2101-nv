@@ -64,7 +64,7 @@
 // a double of the part.
 
 use embedded_hal.{ BoardI2c, BoardGpio, I2cBus, GpioOut }
-use dev_bus.{ DeviceWiring, DevBytes }
+use dev_bus.{ DeviceWiring, DevBytes, RegPort }
 use dev_power.{ MilliVolts, MilliAmps, RailState, ChargeState, PowerSource, BatteryReading, PowerManager }
 use dev_id.{ DeviceId, Identifiable }
 
@@ -311,44 +311,40 @@ pub fn voltage_of_code(rail: Int, code: Int) -> Int
 
 // ── The link ─────────────────────────────────────────────────────────
 
-// What the driver needs from the board.  `link_read` reads `n` registers
-// from `reg` in one transaction; `link_write` writes the bytes of `src` from
-// `reg` in one transaction; `link_irq` is the level of the IRQ pin, 0 when
-// the part signals, 1 when idle, and -1 for a wiring with no interrupt pin;
-// `link_setup` makes the bus and the pin ready.
-pub trait AxpLink
-    fn link_read(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
-    fn link_write(self, reg: Int, src: DevBytes) -> Bool [hw]
+// What the driver needs from the board.  The registers over the bus are
+// devices-nv's `RegPort`: `read_regs` reads `n` registers from `reg` in one
+// transaction, `write_reg` writes one register, and `write_regs` writes the
+// bytes of `src` from `reg` in one transaction.  `link_irq` is the level of
+// the IRQ pin, 0 when the part signals, 1 when idle, and -1 for a wiring
+// with no interrupt pin; `link_setup` makes the bus and the pin ready.
+pub trait AxpLink: RegPort
     fn link_irq(self) -> Int [hw]
     fn link_setup(self) [hw]
 
 // ── Register access, over any link ───────────────────────────────────
 
 // One register, or `None` when the part does not answer.
-pub fn reg_read<L: AxpLink>(l: L, reg: Int) -> ?Int [hw]
-    var b: DevBytes = Vec.new()
-    if not l.link_read(reg, 1, var b)
-        return None
-    Some(b[0] as Int)
+pub @deprecated(since = "0.2.0", replace_with = "RegPort.read_reg")
+fn reg_read<L: AxpLink>(l: L, reg: Int) -> ?Int [hw]
+    l.read_reg(reg)
 
 // Writes one register: whether the part acknowledged.
-pub fn reg_write<L: AxpLink>(l: L, reg: Int, v: Int) -> Bool [hw]
-    var b: DevBytes = Vec.new()
-    let _ = b.push((v & 0xFF) as u8)
-    l.link_write(reg, b)
+pub @deprecated(since = "0.2.0", replace_with = "RegPort.write_reg")
+fn reg_write<L: AxpLink>(l: L, reg: Int, v: Int) -> Bool [hw]
+    l.write_reg(reg, v)
 
 // Reads a register, replaces the bits of `mask` with those of `bits`, and
 // writes it back, so the settings that share the register stay as they were.
 // Whether the part took it.
-pub fn reg_update<L: AxpLink>(l: L, reg: Int, mask: Int, bits: Int) -> Bool [hw]
-    let Some(old) = reg_read(l, reg) else return false
-    reg_write(l, reg, (old & (0xFF ^ mask)) | (bits & mask))
+pub @deprecated(since = "0.2.0", replace_with = "RegPort.update_reg")
+fn reg_update<L: AxpLink>(l: L, reg: Int, mask: Int, bits: Int) -> Bool [hw]
+    l.update_reg(reg, mask, bits)
 
 // A bit set or cleared in a register.
 fn set_bit<L: AxpLink>(l: L, reg: Int, bit: Int, on: Bool) -> Bool [hw]
     if on
-        return reg_update(l, reg, bit, bit)
-    reg_update(l, reg, bit, 0)
+        return l.update_reg(reg, bit, bit)
+    l.update_reg(reg, bit, 0)
 
 // ── Identity ─────────────────────────────────────────────────────────
 
@@ -356,7 +352,7 @@ fn set_bit<L: AxpLink>(l: L, reg: Int, bit: Int, on: Bool) -> Bool [hw]
 // not answer or answers another value.  The part has no revision field, so
 // `rev` is `None`.
 pub fn identify<L: AxpLink>(l: L) -> ?DeviceId [hw]
-    let Some(v) = reg_read(l, REG_CHIP_ID) else return None
+    let Some(v) = l.read_reg(REG_CHIP_ID) else return None
     if v != CHIP_ID
         return None
     Some(DeviceId { who: v, rev: None })
@@ -371,7 +367,7 @@ pub fn start<L: AxpLink>(l: L) -> Int [hw]
     l.link_setup()
     if identify(l) == None
         return -1
-    if not reg_update(l, REG_ADC_EN, 0x1D, 0x1D)
+    if not l.update_reg(REG_ADC_EN, 0x1D, 0x1D)
         return -2
     0
 
@@ -381,9 +377,9 @@ pub fn start<L: AxpLink>(l: L) -> Int [hw]
 // transaction, or -1.
 pub fn status_read<L: AxpLink>(l: L) -> Int [hw]
     var b: DevBytes = Vec.new()
-    if not l.link_read(REG_STATUS1, 2, var b)
+    if not l.read_regs(REG_STATUS1, 2, var b)
         return -1
-    b[0] as Int | (b[1] as Int << 8)
+    bytes.read_u16_le(b, 0)
 
 // Whether VBUS, the charger input, is good (STATUS1 bit 5).
 pub fn status_vbus_good(s: Int) -> Bool
@@ -454,9 +450,9 @@ pub fn source_read<L: AxpLink>(l: L) -> PowerSource [hw]
 // whenever the debug bits are set.  The register is only read here.
 pub fn adc_read<L: AxpLink>(l: L, reg: Int) -> Int [hw]
     var b: DevBytes = Vec.new()
-    if not l.link_read(reg, 2, var b)
+    if not l.read_regs(reg, 2, var b)
         return -1
-    ((b[0] as Int & 0x3F) << 8) | b[1] as Int
+    bytes.read_u16_be(b, 0) & 0x3FFF
 
 // The battery voltage in millivolts, 1 mV a step, or `None`.  The channel is
 // on after `start` (it is on at power-up).
@@ -514,8 +510,8 @@ pub fn die_temp_read<L: AxpLink>(l: L) -> ?Int [hw]
 // took it.
 pub fn adc_channels<L: AxpLink>(l: L, mask: Int, on: Bool) -> Bool [hw]
     if on
-        return reg_update(l, REG_ADC_EN, mask & 0x3F, mask & 0x3F)
-    reg_update(l, REG_ADC_EN, mask & 0x3F, 0)
+        return l.update_reg(REG_ADC_EN, mask & 0x3F, mask & 0x3F)
+    l.update_reg(REG_ADC_EN, mask & 0x3F, 0)
 
 // ── Rails ────────────────────────────────────────────────────────────
 
@@ -524,7 +520,7 @@ pub fn adc_channels<L: AxpLink>(l: L, mask: Int, on: Bool) -> Bool [hw]
 pub fn rail_is_on<L: AxpLink>(l: L, rail: Int) -> ?Bool [hw]
     if rail < 0 or rail >= AXP_RAILS
         return None
-    let Some(v) = reg_read(l, enable_reg(rail)) else return None
+    let Some(v) = l.read_reg(enable_reg(rail)) else return None
     Some((v & enable_bit(rail)) != 0)
 
 // Turns `rail` on or off with a read-modify-write of its enable register,
@@ -539,7 +535,7 @@ pub fn rail_switch<L: AxpLink>(l: L, rail: Int, on: Bool) -> Bool [hw]
 pub fn rail_mv<L: AxpLink>(l: L, rail: Int) -> ?Int [hw]
     if rail < 0 or rail >= AXP_RAILS
         return None
-    let Some(v) = reg_read(l, volt_reg(rail)) else return None
+    let Some(v) = l.read_reg(volt_reg(rail)) else return None
     let mv = voltage_of_code(rail, v & volt_mask(rail))
     if mv < 0
         return None
@@ -559,7 +555,7 @@ pub fn rail_set_mv<L: AxpLink>(l: L, rail: Int, mv: Int) -> Int [hw]
     let code = voltage_code(rail, mv)
     if code < 0
         return -1
-    if not reg_update(l, volt_reg(rail), volt_mask(rail), code)
+    if not l.update_reg(volt_reg(rail), volt_mask(rail), code)
         return -2
     voltage_of_code(rail, code)
 
@@ -597,7 +593,7 @@ pub fn percent_read<L: AxpLink>(l: L) -> ?Int [hw]
     let s = status_read(l)
     if s < 0 or not status_battery_present(s)
         return None
-    let Some(p) = reg_read(l, REG_BAT_PCT) else return None
+    let Some(p) = l.read_reg(REG_BAT_PCT) else return None
     if p > 100
         return Some(100)
     Some(p)
@@ -623,7 +619,7 @@ pub fn gauge_enable<L: AxpLink>(l: L, on: Bool) -> Bool [hw]
 // Resets the gauge (0x17 bit 3, which clears itself): the percentage is
 // learnt again.  Whether the part took it.
 pub fn gauge_reset<L: AxpLink>(l: L) -> Bool [hw]
-    reg_update(l, 0x17, 0x08, 0x08)
+    l.update_reg(0x17, 0x08, 0x08)
 
 // Sets the two low-battery warning levels, 0x1A: level 2 from 5 to 20 percent
 // and level 1 from 0 to 15, each held to its range.  Whether the part took
@@ -639,7 +635,7 @@ pub fn battery_warning_set<L: AxpLink>(l: L, level1: Int, level2: Int) -> Bool [
         b = 0
     if b > 15
         b = 15
-    reg_write(l, REG_LOW_BAT, (b << 4) | a)
+    l.write_reg(REG_LOW_BAT, (b << 4) | a)
 
 // ── The charger ──────────────────────────────────────────────────────
 
@@ -695,13 +691,13 @@ pub fn charge_current_set<L: AxpLink>(l: L, ma: Int) -> Int [hw]
     let c = icc_code_of_ma(ma)
     if c < 0
         return -1
-    if not reg_write(l, REG_ICC, c)
+    if not l.write_reg(REG_ICC, c)
         return -2
     icc_ma_of_code(c)
 
 // The constant-current charge current in milliamps, or `None`.
 pub fn charge_current_read<L: AxpLink>(l: L) -> ?Int [hw]
-    let Some(v) = reg_read(l, REG_ICC) else return None
+    let Some(v) = l.read_reg(REG_ICC) else return None
     let ma = icc_ma_of_code(v & 0x1F)
     if ma < 0
         return None
@@ -716,13 +712,13 @@ pub fn precharge_current_set<L: AxpLink>(l: L, ma: Int) -> Int [hw]
     var n = ma / 25
     if n > 8
         n = 8
-    if not reg_write(l, REG_IPRECHG, n)
+    if not l.write_reg(REG_IPRECHG, n)
         return -2
     25 * n
 
 // The pre-charge current in milliamps, or `None`.
 pub fn precharge_current_read<L: AxpLink>(l: L) -> ?Int [hw]
-    let Some(v) = reg_read(l, REG_IPRECHG) else return None
+    let Some(v) = l.read_reg(REG_IPRECHG) else return None
     let n = v & 0x0F
     if n > 8
         return None
@@ -737,13 +733,13 @@ pub fn termination_set<L: AxpLink>(l: L, ma: Int) -> Int [hw]
     if ma < 0
         return -1
     if ma < 25
-        if not reg_update(l, REG_ITERM, 0x10, 0)
+        if not l.update_reg(REG_ITERM, 0x10, 0)
             return -2
         return 0
     var n = ma / 25
     if n > 8
         n = 8
-    if not reg_update(l, REG_ITERM, 0x1F, 0x10 | n)
+    if not l.update_reg(REG_ITERM, 0x1F, 0x10 | n)
         return -2
     25 * n
 
@@ -787,12 +783,12 @@ pub fn charge_voltage_set<L: AxpLink>(l: L, mv: Int) -> Bool [hw]
     let c = cv_code_of_mv(mv)
     if c < 0
         return false
-    reg_write(l, REG_CV, c)
+    l.write_reg(REG_CV, c)
 
 // The charge voltage limit in millivolts, or `None` for a part that does not
 // answer and for code 000, the 5.0 V limit, and the reserved codes.
 pub fn charge_voltage_read<L: AxpLink>(l: L) -> ?Int [hw]
-    let Some(v) = reg_read(l, REG_CV) else return None
+    let Some(v) = l.read_reg(REG_CV) else return None
     let mv = cv_mv_of_code(v & 7)
     if mv < 0
         return None
@@ -820,7 +816,7 @@ pub fn button_charge_voltage_set<L: AxpLink>(l: L, mv: Int) -> Int [hw]
     var n = (mv - 2600) / 100
     if n > 7
         n = 7
-    if not reg_write(l, REG_BTN_CV, n)
+    if not l.write_reg(REG_BTN_CV, n)
         return -2
     2600 + 100 * n
 
@@ -836,10 +832,10 @@ pub fn button_charge_voltage_set<L: AxpLink>(l: L, mv: Int) -> Int [hw]
 // default.
 pub fn ts_pin_set<L: AxpLink>(l: L, ntc: Bool) -> Bool [hw]
     if ntc
-        if not reg_update(l, REG_TS_CTRL, 0x1F, 0x06)
+        if not l.update_reg(REG_TS_CTRL, 0x1F, 0x06)
             return false
         return adc_channels(l, 0x02, true)
-    if not reg_update(l, REG_TS_CTRL, 0x1F, 0x12)
+    if not l.update_reg(REG_TS_CTRL, 0x1F, 0x12)
         return false
     adc_channels(l, 0x02, false)
 
@@ -868,7 +864,7 @@ pub fn watchdog_start<L: AxpLink>(l: L, secs: Int, action: Int) -> Int [hw]
     let c = watchdog_code(secs)
     if c < 0 or action < 0 or action > 3
         return -1
-    if not reg_update(l, REG_WDT_CTRL, 0x37, (action << 4) | c)
+    if not l.update_reg(REG_WDT_CTRL, 0x37, (action << 4) | c)
         return -2
     if not set_bit(l, REG_CHG_CTRL, CHG_WDT, true)
         return -2
@@ -877,7 +873,7 @@ pub fn watchdog_start<L: AxpLink>(l: L, secs: Int, action: Int) -> Int [hw]
 // Feeds the watchdog (WDT_CTRL bit 3, which clears itself).  Whether the part
 // took it.
 pub fn watchdog_feed<L: AxpLink>(l: L) -> Bool [hw]
-    reg_update(l, REG_WDT_CTRL, WDT_CLEAR, WDT_CLEAR)
+    l.update_reg(REG_WDT_CTRL, WDT_CLEAR, WDT_CLEAR)
 
 // Stops the watchdog.  Whether the part took it.
 pub fn watchdog_stop<L: AxpLink>(l: L) -> Bool [hw]
@@ -945,9 +941,9 @@ pub const AXP_IRQ_ALL = 0xDFFFFF
 // The sources that raise the IRQ pin, as the 24-bit mask, or -1.
 pub fn irq_enabled<L: AxpLink>(l: L) -> Int [hw]
     var b: DevBytes = Vec.new()
-    if not l.link_read(REG_IRQ_EN, 3, var b)
+    if not l.read_regs(REG_IRQ_EN, 3, var b)
         return -1
-    b[0] as Int | (b[1] as Int << 8) | (b[2] as Int << 16)
+    bytes.read_u24_le(b, 0)
 
 // Sets the sources that raise the IRQ pin to exactly `mask`, in one write of
 // the three registers.  Whether the part took it.
@@ -957,7 +953,7 @@ pub fn irq_enable_set<L: AxpLink>(l: L, mask: Int) -> Bool [hw]
     let _ = b.push((m & 0xFF) as u8)
     let _ = b.push(((m >> 8) & 0xFF) as u8)
     let _ = b.push(((m >> 16) & 0xFF) as u8)
-    l.link_write(REG_IRQ_EN, b)
+    l.write_regs(REG_IRQ_EN, b)
 
 // Adds the sources of `mask` to those that raise the IRQ pin, or removes
 // them, and leaves the rest.  Whether the part took it.
@@ -973,9 +969,9 @@ pub fn irq_enable<L: AxpLink>(l: L, mask: Int, on: Bool) -> Bool [hw]
 // are cleared.
 pub fn irq_status<L: AxpLink>(l: L) -> Int [hw]
     var b: DevBytes = Vec.new()
-    if not l.link_read(REG_IRQ_ST, 3, var b)
+    if not l.read_regs(REG_IRQ_ST, 3, var b)
         return -1
-    b[0] as Int | (b[1] as Int << 8) | (b[2] as Int << 16)
+    bytes.read_u24_le(b, 0)
 
 // Clears the flags of `mask`: the three registers are written with the bits
 // of the mask, in one transaction, and the part clears the bits written as
@@ -991,7 +987,7 @@ pub fn irq_clear<L: AxpLink>(l: L, mask: Int) -> Bool [hw]
     let _ = b.push((m & 0xFF) as u8)
     let _ = b.push(((m >> 8) & 0xFF) as u8)
     let _ = b.push(((m >> 16) & 0xFF) as u8)
-    l.link_write(REG_IRQ_ST, b)
+    l.write_regs(REG_IRQ_ST, b)
 
 // Reads the status and clears exactly the flags read, in two transactions,
 // and answers them as the 24-bit mask, or -1 when the part did not answer or
@@ -1024,7 +1020,7 @@ pub fn key_long_press_set<L: AxpLink>(l: L, ms: Int) -> Int [hw]
         c = 2
     if ms > 2000
         c = 3
-    if not reg_update(l, REG_KEY_LEVEL, 0x30, c << 4)
+    if not l.update_reg(REG_KEY_LEVEL, 0x30, c << 4)
         return -2
     1000 + 500 * c
 
@@ -1039,7 +1035,7 @@ pub fn key_off_time_set<L: AxpLink>(l: L, secs: Int) -> Int [hw]
         c = 2
     if secs > 8
         c = 3
-    if not reg_update(l, REG_KEY_LEVEL, 0x0C, c << 2)
+    if not l.update_reg(REG_KEY_LEVEL, 0x0C, c << 2)
         return -2
     4 + 2 * c
 
@@ -1058,7 +1054,7 @@ pub fn key_on_time_set<L: AxpLink>(l: L, ms: Int) -> Int [hw]
     if ms > 1000
         c = 3
         t = 2000
-    if not reg_update(l, REG_KEY_LEVEL, 0x03, c)
+    if not l.update_reg(REG_KEY_LEVEL, 0x03, c)
         return -2
     t
 
@@ -1071,7 +1067,7 @@ pub fn key_power_off_set<L: AxpLink>(l: L, enable: Bool, restart: Bool) -> Bool 
         v = v | 0x02
     if restart
         v = v | 0x01
-    reg_update(l, REG_PWROFF_EN, 0x03, v)
+    l.update_reg(REG_PWROFF_EN, 0x03, v)
 
 // ── Power-off and restart ────────────────────────────────────────────
 
@@ -1081,13 +1077,13 @@ pub fn key_power_off_set<L: AxpLink>(l: L, enable: Bool, restart: Bool) -> Bool 
 // taken the command, so a refusal of the write is the only failure seen.
 // Whether the part acknowledged the command.
 pub fn power_off<L: AxpLink>(l: L) -> Bool [hw]
-    reg_update(l, REG_COMMON, COMMON_POWEROFF, COMMON_POWEROFF)
+    l.update_reg(REG_COMMON, COMMON_POWEROFF, COMMON_POWEROFF)
 
 // Restarts the system: the rails are switched off and on and the related
 // registers reset (COMMON bit 1, which clears itself).  Whether the part
 // acknowledged the command.
 pub fn restart<L: AxpLink>(l: L) -> Bool [hw]
-    reg_update(l, REG_COMMON, COMMON_RESTART, COMMON_RESTART)
+    l.update_reg(REG_COMMON, COMMON_RESTART, COMMON_RESTART)
 
 // ── The link over a board's handles ──────────────────────────────────
 
@@ -1122,13 +1118,19 @@ pub fn link_ready<B: I2cBus, G: GpioOut>(bus: B, pins: G, w: DeviceWiring) [hw]
     if let Some(irq) = w.irq
         pins.mode(irq, 2)
 
-impl AxpLink for Axp2101Link
-    fn link_read(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
+impl RegPort for Axp2101Link
+    fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
         i2c_read(self.bus, self.w, reg, n, var dst)
 
-    fn link_write(self, reg: Int, src: DevBytes) -> Bool [hw]
+    fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
+        var b: DevBytes = Vec.new()
+        let _ = b.push((v & 0xFF) as u8)
+        self.write_regs(reg, b)
+
+    fn write_regs(self, reg: Int, src: DevBytes) -> Bool [hw]
         i2c_write(self.bus, self.w, reg, src)
 
+impl AxpLink for Axp2101Link
     fn link_irq(self) -> Int [hw]
         irq_level_of(self.pins, self.w)
 
